@@ -560,3 +560,30 @@ dialog.wide-md{width:min(560px,94vw)}
 #htab-attendance .card+.card{margin-top:18px}
 tfoot .total-row td{background:#f4f8fc;font-weight:700;border-top:2px solid var(--line)}
 #hr-pay-table td.actions{white-space:nowrap}
+
+
+/* ---------- إصلاح فاتورة الطباعة الحرارية (XP-80C) ---------- */
+.receipt table{display:table;width:100%;table-layout:fixed;border-collapse:collapse;min-width:0}
+.receipt thead{display:table-header-group}
+.receipt tbody{display:table-row-group}
+.receipt tr{display:table-row;padding:0;border:0}
+.receipt th,.receipt td{display:table-cell;vertical-align:top;text-align:center;padding:5px 2px;border:0;border-bottom:1px solid #000;word-break:break-word}
+.receipt td::before{content:none;display:none}
+.receipt th:first-child,.receipt td:first-child{width:40%;text-align:start}
+.receipt th:nth-child(2),.receipt td:nth-child(2){width:16%}
+.receipt th:nth-child(3),.receipt td:nth-child(3){width:20%}
+.receipt th:last-child,.receipt td:last-child{width:24%;text-align:end}
+.receipt td .sub{display:block;font-size:10.5px}
+
+@media print{
+  .receipt,.receipt *{color:#000!important;opacity:1!important;text-shadow:none!important;
+    -webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .receipt{font-size:12.5px;font-weight:600;line-height:1.5;max-width:72mm}
+  .receipt .r-meta dt{font-weight:600}
+  .receipt .r-meta dd{font-weight:800}
+  .receipt th{font-size:12px;font-weight:800;border-bottom:2px solid #000}
+  .receipt td{font-size:12.5px;font-weight:700}
+  .receipt td .sub,.receipt .r-head small,.receipt .r-note,.receipt .r-thanks{font-size:11.5px;font-weight:700}
+  .receipt .r-head,.receipt .r-thanks{border-color:#000}
+  .receipt .r-sum .grand{border-top:2px solid #000;font-size:15px;font-weight:800}
+}
