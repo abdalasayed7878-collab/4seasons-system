@@ -132,6 +132,8 @@ function createApp(db, config) {
   api.get('/orders/:id', P('orders:read'), (req, res) => res.json(d.getOrder(req.params.id)));
   api.post('/orders', P('orders:create'), (req, res) => res.status(201).json(d.createOrder(actorOf(req), req.body || {})));
   api.post('/orders/:id/pricing', P('orders:update'), (req, res) => res.json(d.applyPricing(actorOf(req), id(req), req.body || {})));
+  api.post('/orders/:id/redo', P('orders:update'), (req, res) => res.status(201).json(d.createRedo(actorOf(req), id(req), req.body || {})));
+  api.post('/redos/:id/done', P('orders:update'), (req, res) => res.json(d.completeRedo(actorOf(req), id(req))));
   api.post('/orders/:id/status', P('orders:update'), (req, res) => res.json(d.advanceOrder(actorOf(req), id(req), String((req.body || {}).status))));
 
   /* ---------- طلبات الموقع ---------- */
@@ -148,6 +150,20 @@ function createApp(db, config) {
   api.get('/customers/:id/payments', P('customers:read'), (req, res) => res.json({ items: d.listCustomerPayments(id(req)) }));
   api.put('/admin/orders/:id', P('admin:edit'), (req, res) => res.json(d.adminUpdateOrder(actorOf(req), id(req), req.body || {})));
   api.delete('/admin/orders/:id', P('admin:edit'), (req, res) => res.json(d.adminDeleteOrder(actorOf(req), id(req))));
+  // مرتجع وخصم: المدير ينفّذ مباشرة، وغيره بيبعت طلب إذن (تحت)
+  api.post('/admin/orders/:id/return', P('admin:edit'), (req, res) => { d.returnOrder(actorOf(req), id(req), req.body || {}); res.json(d.getOrder(id(req))); });
+  api.post('/admin/orders/:id/discount', P('admin:edit'), (req, res) => { d.discountOrder(actorOf(req), id(req), req.body || {}); res.json(d.getOrder(id(req))); });
+  api.post('/orders/:id/preview', P('approvals:request'), (req, res) => res.json(d.previewAdjustment(actorOf(req), id(req), String((req.body || {}).kind || ''), req.body || {})));
+
+  /* طلبات الإذن من المدير: الموظف يطلب، والمدير فقط يوافق أو يرفض */
+  api.get('/approvals/count', P('approvals:request'), (req, res) => res.json(d.approvalCounts(actorOf(req))));
+  api.get('/approvals', P('approvals:request'), (req, res) =>
+    res.json(d.listApprovals(actorOf(req), { status: req.query.status ? String(req.query.status) : undefined, page: req.query.page, pageSize: req.query.pageSize })));
+  api.post('/approvals', P('approvals:request'), (req, res) => res.status(201).json(d.createApproval(actorOf(req), req.body || {})));
+  api.post('/approvals/:id/approve', P('approvals:decide'), (req, res) => res.json(d.approveApproval(actorOf(req), id(req), (req.body || {}).note)));
+  api.post('/approvals/:id/reject', P('approvals:decide'), (req, res) => res.json(d.rejectApproval(actorOf(req), id(req), (req.body || {}).note)));
+  api.post('/approvals/:id/cancel', P('approvals:request'), (req, res) => res.json(d.cancelApproval(actorOf(req), id(req))));
+
   api.delete('/admin/payments/:id', P('admin:edit'), (req, res) => res.json(d.adminDeletePayment(actorOf(req), id(req))));
   api.put('/admin/customers/:id', P('admin:edit'), (req, res) => res.json(d.adminUpdateCustomer(actorOf(req), id(req), req.body || {})));
   api.delete('/admin/customers/:id', P('admin:edit'), (req, res) => res.json(d.adminDeleteCustomer(actorOf(req), id(req), { force: req.query.force === '1' })));

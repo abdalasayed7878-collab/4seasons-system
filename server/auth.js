@@ -75,7 +75,7 @@ function purgeExpiredSessions(db) {
 const PERMISSIONS = {
   manager: ['*'],
   cashier: ['catalog:read', 'stats:read', 'customers:read', 'customers:write', 'orders:read', 'orders:create',
-    'orders:update', 'payments:collect', 'requests:read', 'requests:write'],
+    'orders:update', 'payments:collect', 'requests:read', 'requests:write', 'approvals:request'],
   accountant: ['catalog:read', 'stats:read', 'orders:read']
 };
 
@@ -83,14 +83,14 @@ const PERMISSIONS = {
 const ASSIGNABLE = [
   { group: 'الرئيسية', items: [['stats:read', 'عرض الرئيسية والمؤشرات']] },
   { group: 'العملاء', items: [['customers:read', 'عرض العملاء'], ['customers:write', 'إضافة وتعديل العملاء']] },
-  { group: 'الطلبات', items: [['orders:read', 'عرض الطلبات'], ['orders:create', 'إنشاء طلب (الكاشير)'], ['orders:update', 'تغيير حالة الطلب والقياس والتسعير'], ['payments:collect', 'تحصيل المدفوعات']] },
+  { group: 'الطلبات', items: [['orders:read', 'عرض الطلبات'], ['orders:create', 'إنشاء طلب (الكاشير)'], ['orders:update', 'تغيير حالة الطلب والقياس والتسعير'], ['payments:collect', 'تحصيل المدفوعات'], ['approvals:request', 'طلب إذن من المدير (تعديل / حذف / مرتجع / خصم)']] },
   { group: 'طلبات الموقع', items: [['requests:read', 'عرض طلبات الموقع وأكواد التحقق'], ['requests:write', 'التعامل مع طلبات الموقع وتحويلها']] }
 ];
 const ASSIGNABLE_KEYS = ASSIGNABLE.flatMap(g => g.items.map(i => i[0]));
 // صلاحية تعتمد على أخرى (لا يصح منحها وحدها)
 const REQUIRES = {
   'customers:write': ['customers:read'], 'orders:create': ['orders:read', 'customers:read'], 'orders:update': ['orders:read'],
-  'payments:collect': ['orders:read', 'customers:read'], 'requests:write': ['requests:read']
+  'payments:collect': ['orders:read', 'customers:read'], 'requests:write': ['requests:read'], 'approvals:request': ['orders:read']
 };
 function normalizePerms(list) {
   const set = new Set((Array.isArray(list) ? list : []).filter(p => ASSIGNABLE_KEYS.includes(p)));

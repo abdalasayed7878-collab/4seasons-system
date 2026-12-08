@@ -36,6 +36,8 @@
       <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
       <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
       <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M3 3l18 18"/><path d="M10.6 5.1A10 10 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4"/><path d="M6.6 6.7C3.7 8.5 2 12 2 12s3.6 7 10 7c1.7 0 3.2-.4 4.5-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></symbol>
+      <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.5c0 4.6 3.1 8.2 7.5 9.5 4.4-1.3 7.5-4.9 7.5-9.5V6z"/><path d="m8.8 12.2 2.4 2.4 4.2-4.6"/></symbol>
+      <symbol id="i-redo" viewBox="0 0 24 24"><path d="M20 5v5h-5"/><path d="M19.5 10A8 8 0 1 0 20 14"/></symbol>
       <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
       <symbol id="i-truck" viewBox="0 0 24 24"><path d="M2 6h11v10H2z"/><path d="M13 9h4.5L21 12.5V16h-8"/><circle cx="6.5" cy="17.5" r="1.8"/><circle cx="16.5" cy="17.5" r="1.8"/></symbol>
       <symbol id="i-ruler" viewBox="0 0 24 24"><path d="m3 17 14-14 4 4L7 21z"/><path d="m7 13 2 2M10 10l2 2M13 7l2 2"/></symbol>
@@ -104,6 +106,7 @@
         <button class="nav-item" data-view="pos"><svg class="ico" aria-hidden="true"><use href="#i-pos"/></svg><span>الكاشير</span></button>
         <button class="nav-item" data-view="customers"><svg class="ico" aria-hidden="true"><use href="#i-users"/></svg><span>العملاء</span></button>
         <button class="nav-item" data-view="orders"><svg class="ico" aria-hidden="true"><use href="#i-orders"/></svg><span>الطلبات</span></button>
+        <button class="nav-item" data-view="approvals"><svg class="ico" aria-hidden="true"><use href="#i-shield"/></svg><span id="nav-approvals-label">الموافقات</span><b class="nav-badge" id="approvals-badge" hidden></b></button>
         <button class="nav-item" data-view="requests"><svg class="ico" aria-hidden="true"><use href="#i-package"/></svg><span>طلبات الموقع</span><b class="nav-badge" id="requests-badge" hidden></b></button>
         <button class="nav-item" data-view="messages"><svg class="ico" aria-hidden="true"><use href="#i-mail"/></svg><span>الرسائل</span><b class="nav-badge" id="messages-badge" hidden></b></button>
         <button class="nav-item" data-view="hr"><svg class="ico" aria-hidden="true"><use href="#i-id"/></svg><span>الموظفون والمرتبات</span></button>
@@ -264,6 +267,24 @@
             </table>
           </div>
           <div class="pager" id="orders-pager"></div>
+        </div>
+      </section>
+
+      <!-- طلبات الإذن / الموافقات -->
+      <section id="approvals" class="view" aria-label="طلبات الإذن">
+        <div class="section-head">
+          <div><p class="eyebrow" id="approvals-eyebrow">رقابة المدير</p><h2 id="approvals-heading">طلبات الإذن من المدير</h2></div>
+          <button id="refresh-approvals" class="secondary" type="button">تحديث</button>
+        </div>
+        <div class="card flush">
+          <div class="table-tools"><div id="approval-tabs" class="tabs" aria-label="حالة الطلب"></div></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>الطلب</th><th>النوع</th><th>التفاصيل</th><th>السبب</th><th>بواسطة</th><th>الحالة</th><th class="actions-col">إجراء</th></tr></thead>
+              <tbody id="approvals-table"></tbody>
+            </table>
+          </div>
+          <div class="pager" id="approvals-pager"></div>
         </div>
       </section>
 
@@ -720,8 +741,10 @@
         <label for="oa-delivery">ميعاد التسليم<input id="oa-delivery" type="date" /></label>
       </div>
       <label for="oa-note">ملاحظة<textarea id="oa-note" rows="2" maxlength="500"></textarea></label>
+      <label for="oa-reason" id="oa-reason-wrap" hidden>سبب الطلب (مطلوب — بيظهر للمدير)<textarea id="oa-reason" rows="2" maxlength="300" placeholder="مثال: العميل غيّر ميعاد الاستلام"></textarea></label>
       <p class="form-error" id="oa-error" role="alert"></p>
-      <div class="dialog-actions"><button class="primary" type="submit">حفظ التعديلات</button><button class="danger" type="button" id="oa-delete">حذف الطلب</button></div>
+      <div class="dialog-actions"><button class="primary" type="submit" id="oa-submit">حفظ التعديلات</button><button class="danger" type="button" id="oa-delete">حذف الطلب</button></div>
+      <div class="dialog-actions oa-extra"><button class="secondary" type="button" id="oa-return" hidden>مرتجع</button><button class="secondary" type="button" id="oa-discount" hidden>خصم / عرض</button></div>
     </form>
   </dialog>
 
@@ -823,6 +846,60 @@
   </dialog>
 
   <!-- تأكيد -->
+  <!-- مرتجع / خصم (المدير ينفّذ، وغيره يبعت طلب إذن) -->
+  <dialog id="adj-dialog" aria-labelledby="adj-title">
+    <form id="adj-form" novalidate>
+      <div class="modal-head"><h2 id="adj-title">مرتجع</h2><button type="button" class="icon-btn" data-close aria-label="إغلاق"><svg class="ico"><use href="#i-x"/></svg></button></div>
+      <p class="muted small" id="adj-sub"></p>
+      <div id="adj-return" hidden>
+        <strong class="ret-sub">اختر القطع المرتجعة</strong>
+        <div id="adj-lines" class="adj-lines"></div>
+        <label class="check-row" id="adj-fee-row" hidden><input type="checkbox" id="adj-fee" /> <span>إرجاع رسوم التوصيل أيضًا (مع المرتجع الكامل فقط)</span></label>
+      </div>
+      <div id="adj-discount" hidden>
+        <div class="form-grid">
+          <label for="adj-type">نوع الخصم<select id="adj-type"><option value="percent">نسبة مئوية ٪</option><option value="amount">مبلغ ثابت (ج.م)</option></select></label>
+          <label for="adj-value"><span id="adj-value-label">النسبة (٪)</span><input id="adj-value" type="number" min="0" step="0.5" inputmode="decimal" /></label>
+          <label for="adj-label" class="wide">اسم العرض (اختياري)<input id="adj-label" maxlength="80" placeholder="مثال: عرض الشتاء / عميل دائم" /></label>
+        </div>
+      </div>
+      <label for="adj-method" id="adj-method-row" hidden>طريقة رد المبلغ للعميل<select id="adj-method"><option value="cash">نقدي</option><option value="vodafone_cash">فودافون كاش</option><option value="instapay">إنستا باي</option></select></label>
+      <label for="adj-reason">السبب (مطلوب)<textarea id="adj-reason" rows="2" maxlength="300" placeholder="اكتب سبب المرتجع أو الخصم"></textarea></label>
+      <p class="adj-preview" id="adj-preview" aria-live="polite"></p>
+      <p class="form-error" id="adj-error" role="alert"></p>
+      <div class="dialog-actions"><button class="primary" type="submit" id="adj-submit">تنفيذ</button><button class="secondary" type="button" data-close>إلغاء</button></div>
+    </form>
+  </dialog>
+
+  <!-- إعادة قطع (مراجعة الجودة) -->
+  <dialog id="redo-dialog" aria-labelledby="rdo-title">
+    <form id="redo-form" novalidate>
+      <div class="modal-head"><h2 id="rdo-title">إعادة قطع</h2><button type="button" class="icon-btn" data-close aria-label="إغلاق"><svg class="ico"><use href="#i-x"/></svg></button></div>
+      <p class="muted small" id="rdo-sub">القطعة اللي مش كويسة في المراجعة بتتعمل تاني قبل التسليم، والطلب مش بيتسلّم غير بعد ما الإعادة تخلص.</p>
+      <div id="rdo-open-wrap" hidden>
+        <strong class="ret-sub">قطع في انتظار الإعادة</strong>
+        <ul class="pay-list" id="rdo-open"></ul>
+      </div>
+      <strong class="ret-sub">قطع جديدة محتاجة إعادة</strong>
+      <div id="rdo-lines" class="adj-lines"></div>
+      <label for="rdo-reason">السبب (مطلوب)<input id="rdo-reason" maxlength="200" list="rdo-reasons" placeholder="مثال: بقعة لسه موجودة" autocomplete="off" /></label>
+      <datalist id="rdo-reasons"><option value="بقعة لسه موجودة"></option><option value="الكي مش كويس"></option><option value="تجعيد"></option><option value="ريحة"></option><option value="عيب في الغسيل"></option></datalist>
+      <p class="form-error" id="rdo-error" role="alert"></p>
+      <div class="dialog-actions"><button class="primary" type="submit" id="rdo-submit">تسجيل الإعادة</button><button class="secondary" type="button" data-close>إغلاق</button></div>
+    </form>
+  </dialog>
+
+  <!-- موافقة / رفض طلب إذن -->
+  <dialog id="decide-dialog" class="narrow" aria-labelledby="dc-title">
+    <form id="decide-form" novalidate>
+      <h2 id="dc-title">موافقة</h2>
+      <p class="muted" id="dc-msg"></p>
+      <label for="dc-note">ملاحظة للموظف (اختياري)<textarea id="dc-note" rows="2" maxlength="300"></textarea></label>
+      <p class="form-error" id="dc-error" role="alert"></p>
+      <div class="dialog-actions"><button class="primary" type="submit" id="dc-ok">تأكيد</button><button class="secondary" type="button" data-close>إلغاء</button></div>
+    </form>
+  </dialog>
+
   <dialog id="confirm-dialog" class="narrow" aria-labelledby="confirm-title">
     <h2 id="confirm-title">تأكيد الإجراء</h2>
     <p class="muted" id="confirm-msg"></p>

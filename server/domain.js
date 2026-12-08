@@ -26,6 +26,7 @@ const c2p = U.fromCents;
 
 function createDomain(db, config) {
   const q = sql => db.prepare(sql);
+  const adj = {}; // يتملي بعد تعريف الدوال (المرتجعات والخصومات وطلبات الإذن)
 
   /* ---------------- مساعدات عامة ---------------- */
   function audit(actor, action, entity, entityId, details) {
@@ -258,6 +259,7 @@ function createDomain(db, config) {
 
   const ORDER_SELECT = `SELECT o.*, c.code AS customer_code, c.name AS customer_name, c.phone AS customer_phone,
       c.address AS customer_address, z.name AS zone_name,
+      (SELECT COALESCE(SUM(r.qty), 0) FROM order_redos r WHERE r.order_id = o.id AND r.status = 'open') AS redo_open,
       CASE WHEN o.status = 'pending_pricing' THEN
         CASE WHEN EXISTS (SELECT 1 FROM order_lines l WHERE l.order_id = o.id AND l.needs = 'area') THEN 'area' ELSE 'price' END
       END AS pending_kind
@@ -269,7 +271,8 @@ function createDomain(db, config) {
     subtotal: c2p(o.subtotal_cents), deliveryFee: c2p(o.delivery_fee_cents), total: c2p(o.total_cents), paid: c2p(o.paid_cents),
     remaining: c2p(o.total_cents - o.paid_cents), method: o.payment_method, delivery: o.delivery_date,
     late: OPEN_STATUSES.includes(o.status) && !!o.delivery_date && o.delivery_date < U.todayStr(),
-    note: o.note, createdDate: o.created_date, createdAt: o.created_at, deliveredAt: o.delivered_at
+    note: o.note, createdDate: o.created_date, createdAt: o.created_at, deliveredAt: o.delivered_at,
+    discount: c2p(o.discount_cents), returned: c2p(o.returned_cents), returnStatus: o.return_status ?? null, redoOpen: o.redo_open ?? 0
   });
 
   const lineOut = l => ({
@@ -281,10 +284,14 @@ function createDomain(db, config) {
     const isCode = typeof idOrCode === 'string' && !/^\d+$/.test(idOrCode);
     const o = q(`${ORDER_SELECT} WHERE ${isCode ? 'o.code' : 'o.id'} = ?`).get(isCode ? idOrCode.toUpperCase() : Number(idOrCode));
     if (!o) throw U.httpError(404, 'not_found', 'الطلب غير موجود.');
-    const lines = q('SELECT * FROM order_lines WHERE order_id = ? ORDER BY position, id').all(o.id).map(lineOut);
+    const doneQty = adj.returnedByLine(o.id);
+    const lines = q('SELECT * FROM order_lines WHERE order_id = ? ORDER BY position, id').all(o.id).map(l => {
+      const returnedQty = doneQty.get(l.id) ?? 0;
+      return { ...lineOut(l), returnedQty, remainingQty: Math.max(0, Math.round((l.qty - returnedQty) * 1000) / 1000) };
+    });
     const payments = q('SELECT amount_cents, method, kind, created_at FROM payments WHERE order_id = ? ORDER BY id').all(o.id)
       .map(p => ({ amount: c2p(p.amount_cents), method: p.method, createdAt: p.created_at }));
-    return { ...orderOut(o), customerAddress: o.customer_address, lines, payments };
+    return { ...orderOut(o), customerAddress: o.customer_address, lines, payments, adjustments: adj.listOrderAdjustments(o.id), redos: listRedos(o.id) };
   }
 
   const CODE_RE = /^4s-?(\d{3,9})$/i;
@@ -292,6 +299,8 @@ function createDomain(db, config) {
     const where = [], params = [];
     let join = false;
     if (status === 'late') { where.push(`o.status IN ('pending_pricing','in_progress','ready') AND o.delivery_date < ?`); params.push(U.todayStr()); }
+    else if (status === 'returned') where.push('o.return_status IS NOT NULL');
+    else if (status === 'redo') where.push(`EXISTS (SELECT 1 FROM order_redos r WHERE r.order_id = o.id AND r.status = 'open')`);
     else if (status) { where.push('o.status = ?'); params.push(status); }
     if (customerId) { where.push('o.customer_id = ?'); params.push(customerId); }
     const raw = U.toLatinDigits(text || '').trim();
@@ -323,14 +332,17 @@ function createDomain(db, config) {
       const by = Object.fromEntries(q('SELECT status, COUNT(*) n FROM orders GROUP BY status').all().map(r => [r.status, r.n]));
       const late = q(`SELECT COUNT(*) n FROM orders o WHERE ${open} AND o.delivery_date < ?`).get(U.todayStr()).n;
       const all = Object.values(by).reduce((a, b) => a + b, 0);
-      return { all, pending_pricing: by.pending_pricing || 0, in_progress: by.in_progress || 0, ready: by.ready || 0, delivered: by.delivered || 0, late };
+      const returned = q('SELECT COUNT(*) n FROM orders WHERE return_status IS NOT NULL').get().n;
+      return { all, pending_pricing: by.pending_pricing || 0, in_progress: by.in_progress || 0, ready: by.ready || 0, delivered: by.delivered || 0, late, returned, redo: q(`SELECT COUNT(DISTINCT order_id) n FROM order_redos WHERE status = 'open'`).get().n };
     }
     const r = q(`SELECT COUNT(*) AS \`all\`,
         COALESCE(SUM(o.status = 'pending_pricing'),0) AS pending_pricing,
         COALESCE(SUM(o.status = 'in_progress'),0) AS in_progress,
         COALESCE(SUM(o.status = 'ready'),0) AS ready,
         COALESCE(SUM(o.status = 'delivered'),0) AS delivered,
-        COALESCE(SUM(${open} AND o.delivery_date < ?),0) AS late
+        COALESCE(SUM(${open} AND o.delivery_date < ?),0) AS late,
+        COALESCE(SUM(o.return_status IS NOT NULL),0) AS returned,
+        COALESCE(SUM(EXISTS (SELECT 1 FROM order_redos r WHERE r.order_id = o.id AND r.status = 'open')),0) AS redo
       FROM orders o ${needJoin ? 'JOIN customers c ON c.id = o.customer_id' : ''} ${w}`).get(U.todayStr(), ...params);
     return Object.fromEntries(Object.entries(r).map(([k, v]) => [k, Number(v)]));
   }
@@ -465,6 +477,9 @@ function createDomain(db, config) {
     const order = q('SELECT * FROM orders WHERE id = ?').get(orderId);
     if (!order) throw U.httpError(404, 'not_found', 'الطلب غير موجود.');
     if (TRANSITIONS[order.status] !== to) throw U.httpError(409, 'bad_transition', 'لا يمكن نقل الطلب لهذه الحالة من حالته الحالية.');
+    if (q(`SELECT 1 FROM order_redos WHERE order_id = ? AND status = 'open'`).get(orderId)) {
+      throw U.httpError(409, 'redo_open', 'فيه قطع إعادة لسه ما اتعملتش. سجّل إتمام الإعادة الأول.');
+    }
     const now = U.nowIso();
     tx(db, () => {
       q('UPDATE orders SET status = ?, updated_at = ?, delivered_at = ? WHERE id = ?').run(to, now, to === 'delivered' ? now : null, orderId);
@@ -472,6 +487,59 @@ function createDomain(db, config) {
       audit(actor, 'order.status', 'order', orderId, { from: order.status, to });
     });
     return getOrder(orderId);
+  }
+
+  /* ---------------- الإعادة (قطعة مش كويسة في المراجعة بتتعمل تاني) ---------------- */
+  const listRedos = orderId => q(`SELECT r.*, u.name AS by_name FROM order_redos r LEFT JOIN users u ON u.id = r.requested_by WHERE r.order_id = ? ORDER BY r.id`).all(orderId)
+    .map(r => ({ id: r.id, lineId: r.line_id, name: r.name, qty: r.qty, reason: r.reason, status: r.status, by: r.by_name, createdAt: r.created_at, doneAt: r.done_at }));
+
+  function createRedo(actor, orderId, input) {
+    const o = q('SELECT * FROM orders WHERE id = ?').get(orderId);
+    if (!o) throw U.httpError(404, 'not_found', 'الطلب غير موجود.');
+    if (o.status !== 'in_progress' && o.status !== 'ready') throw U.httpError(409, 'bad_state', 'الإعادة متاحة للطلبات تحت التنفيذ أو الجاهزة للتسليم فقط.');
+    const reason = U.str(input.reason, { field: 'سبب الإعادة', min: 3, max: 200, required: true });
+    if (!Array.isArray(input.lines) || !input.lines.length) throw U.invalid('اختر القطع اللي محتاجة إعادة.', 'lines');
+    const lines = q(`SELECT * FROM order_lines WHERE order_id = ? AND kind = 'service' ORDER BY position, id`).all(orderId);
+    const openQty = new Map(q(`SELECT line_id, SUM(qty) s FROM order_redos WHERE order_id = ? AND status = 'open' GROUP BY line_id`).all(orderId).map(r => [r.line_id, r.s]));
+    const seen = new Set();
+    const picked = input.lines.map(raw => {
+      const lineId = U.int(raw?.lineId, { field: 'البند', min: 1, required: true });
+      const line = lines.find(l => l.id === lineId);
+      if (!line) throw U.invalid('بند غير موجود في هذا الطلب.', 'lines');
+      if (seen.has(lineId)) throw U.invalid('بند مكرر.', 'lines');
+      seen.add(lineId);
+      const qty = Number(raw.qty), step = line.unit === 'meter' ? 0.5 : 1;
+      if (!Number.isFinite(qty) || qty <= 0 || Math.abs(qty / step - Math.round(qty / step)) > 1e-9) throw U.invalid(`كمية غير صحيحة للبند «${line.name}».`, 'lines');
+      const room = line.qty - (openQty.get(lineId) ?? 0);
+      if (qty > room + 1e-9) throw U.invalid(`الكمية أكبر من المتاح للإعادة في «${line.name}» (${room}).`, 'lines');
+      return { line, qty };
+    });
+    const now = U.nowIso();
+    tx(db, () => {
+      const ins = q('INSERT INTO order_redos (order_id,line_id,name,qty,reason,requested_by,created_at) VALUES (?,?,?,?,?,?,?)');
+      for (const p of picked) ins.run(orderId, p.line.id, p.line.name, p.qty, reason, actor.id, now);
+      if (o.status === 'ready') q(`UPDATE orders SET status = 'in_progress', updated_at = ? WHERE id = ?`).run(now, orderId); // مينفعش يتسلّم قبل الإعادة
+      else q('UPDATE orders SET updated_at = ? WHERE id = ?').run(now, orderId);
+      q('INSERT INTO order_events (order_id,from_status,to_status,user_id,note,created_at) VALUES (?,?,?,?,?,?)')
+        .run(orderId, o.status, 'in_progress', actor.id, `إعادة: ${picked.map(p => `${qtyText(p.qty)} × ${p.line.name}`).join('، ')} — ${reason}`.slice(0, 200), now);
+      audit(actor, 'order.redo', 'order', orderId, { code: o.code, reason, items: picked.map(p => ({ name: p.line.name, qty: p.qty })) });
+    });
+    return getOrder(orderId);
+  }
+
+  function completeRedo(actor, redoId) {
+    const r = q('SELECT * FROM order_redos WHERE id = ?').get(redoId);
+    if (!r) throw U.httpError(404, 'not_found', 'طلب الإعادة غير موجود.');
+    if (r.status !== 'open') throw U.httpError(409, 'already_done', 'الإعادة دي اتسجّلت كمنتهية بالفعل.');
+    const now = U.nowIso();
+    tx(db, () => {
+      q(`UPDATE order_redos SET status = 'done', done_by = ?, done_at = ? WHERE id = ?`).run(actor.id, now, redoId);
+      q('UPDATE orders SET updated_at = ? WHERE id = ?').run(now, r.order_id);
+      q('INSERT INTO order_events (order_id,from_status,to_status,user_id,note,created_at) VALUES (?,?,?,?,?,?)')
+        .run(r.order_id, 'in_progress', 'in_progress', actor.id, `تمت الإعادة: ${qtyText(r.qty)} × ${r.name}`.slice(0, 200), now);
+      audit(actor, 'order.redo_done', 'order', r.order_id, { item: r.name, qty: r.qty });
+    });
+    return getOrder(r.order_id);
   }
 
   /* ---------------- التحصيل ---------------- */
@@ -528,10 +596,14 @@ function createDomain(db, config) {
     const newRequests = q(`SELECT COUNT(*) n FROM web_requests WHERE status = 'new'`).get().n;
     const pendingOtps = q('SELECT COUNT(*) n FROM customer_otps WHERE used_at IS NULL AND delivered_at IS NULL AND expires_at > ?').get(U.nowIso()).n;
     const collectedToday = q(`SELECT COALESCE(SUM(amount_cents),0) s FROM payments WHERE paid_date = ?`).get(today).s;
+    // المبالغ اللي اتردّت للعملاء اليوم (مرتجع/خصم بعد الدفع) بتتخصم من التحصيل
+    const refundedToday = q(`SELECT COALESCE(SUM(refund_cents),0) s FROM order_adjustments WHERE created_date = ?`).get(today).s;
+    const redoOrders = q(`SELECT COUNT(DISTINCT order_id) n FROM order_redos WHERE status = 'open'`).get().n;
+    const pendingApprovals = q(`SELECT COUNT(*) n FROM approvals WHERE status = 'pending'`).get().n;
     statsCache = {
       at: Date.now(),
       value: {
-        today, salesToday: c2p(todayOrders.s), ordersToday: todayOrders.n, collectedToday: c2p(collectedToday),
+        today, salesToday: c2p(todayOrders.s), ordersToday: todayOrders.n, collectedToday: c2p(collectedToday - refundedToday), refundedToday: c2p(refundedToday), pendingApprovals, redoOrders,
         pendingPricing: by.pending_pricing || 0, inProgress: by.in_progress || 0, ready: by.ready || 0,
         active: (by.pending_pricing || 0) + (by.in_progress || 0) + (by.ready || 0),
         dueTotal: c2p(debt.total), debtors: debt.n, deliveriesToday: dueToday, late, newRequests, pendingOtps
@@ -864,10 +936,8 @@ function createDomain(db, config) {
       .map(p => ({ id: p.id, amount: c2p(p.amount_cents), method: p.method, kind: p.kind, note: p.note, paidDate: p.paid_date, createdAt: p.created_at, orderCode: p.order_code }));
   }
 
-  // تعديل يدوي للطلب: الحالة، الإجمالي، المدفوع، الميعاد، الملاحظة، تاريخ الإنشاء
-  function adminUpdateOrder(actor, id, input) {
-    const o = q('SELECT * FROM orders WHERE id = ?').get(id);
-    if (!o) throw U.httpError(404, 'not_found', 'الطلب غير موجود.');
+  // قراءة والتحقق من قيم تعديل الطلب (من غير ما نكتب حاجة). القيم غير المرسلة بتفضل زي ما هي.
+  function parseOrderEdit(o, input) {
     const status = input.status !== undefined ? U.pick(input.status, ORDER_STATUSES, 'الحالة') : o.status;
     const total = input.total !== undefined ? U.money(input.total, { field: 'الإجمالي', required: true }) : o.total_cents;
     const paid = input.paid !== undefined ? U.money(input.paid, { field: 'المدفوع', required: true }) : o.paid_cents;
@@ -881,9 +951,18 @@ function createDomain(db, config) {
     };
     const deliveryDate = dateOf(input.deliveryDate, 'deliveryDate', o.delivery_date);
     const createdDate = dateOf(input.createdDate, 'createdDate', o.created_date) || o.created_date;
+    return { status, total, paid, note, deliveryDate, createdDate };
+  }
+
+  // تعديل يدوي للطلب: الحالة، الإجمالي، المدفوع، الميعاد، الملاحظة، تاريخ الإنشاء
+  // meta (اختياري): بيانات طلب الإذن (الموظف اللي طلب + رقم الطلب) بتتسجل في سجل العمليات
+  function adminUpdateOrder(actor, id, input, meta) {
+    const o = q('SELECT * FROM orders WHERE id = ?').get(id);
+    if (!o) throw U.httpError(404, 'not_found', 'الطلب غير موجود.');
+    const { status, total, paid, note, deliveryDate, createdDate } = parseOrderEdit(o, input);
     const now = U.nowIso();
     tx(db, () => {
-      const subtotal = total !== o.total_cents ? Math.max(0, total - o.delivery_fee_cents) : o.subtotal_cents;
+      const subtotal = total !== o.total_cents ? Math.max(0, total - o.delivery_fee_cents + o.discount_cents) : o.subtotal_cents;
       q(`UPDATE orders SET status=?, total_cents=?, subtotal_cents=?, paid_cents=?, note=?, delivery_date=?, created_date=?, updated_at=?,
          delivered_at = CASE WHEN ? = 'delivered' THEN COALESCE(delivered_at, ?) ELSE NULL END WHERE id=?`)
         .run(status, total, subtotal, paid, note, deliveryDate, createdDate, now, status, now, id);
@@ -904,14 +983,14 @@ function createDomain(db, config) {
         }
       }
       audit(actor, 'admin.order_update', 'order', id, {
-        code: o.code, status: [o.status, status], total: [c2p(o.total_cents), c2p(total)], paid: [c2p(o.paid_cents), c2p(paid)]
+        code: o.code, status: [o.status, status], total: [c2p(o.total_cents), c2p(total)], paid: [c2p(o.paid_cents), c2p(paid)], ...(meta || {})
       });
     });
     invalidateStats();
     return getOrder(id);
   }
 
-  function adminDeleteOrder(actor, id) {
+  function adminDeleteOrder(actor, id, meta) {
     const o = q('SELECT * FROM orders WHERE id = ?').get(id);
     if (!o) throw U.httpError(404, 'not_found', 'الطلب غير موجود.');
     tx(db, () => {
@@ -919,7 +998,7 @@ function createDomain(db, config) {
       q('DELETE FROM order_lines WHERE order_id = ?').run(id);
       q('DELETE FROM order_events WHERE order_id = ?').run(id);
       q('DELETE FROM orders WHERE id = ?').run(id);
-      audit(actor, 'admin.order_delete', 'order', id, { code: o.code, customerId: o.customer_id, total: c2p(o.total_cents), paid: c2p(o.paid_cents), status: o.status });
+      audit(actor, 'admin.order_delete', 'order', id, { code: o.code, customerId: o.customer_id, total: c2p(o.total_cents), paid: c2p(o.paid_cents), status: o.status, ...(meta || {}) });
     });
     invalidateStats();
     return { ok: true };
@@ -1155,12 +1234,16 @@ function createDomain(db, config) {
   }
 
   const hr = require('./hr').createHr(db, { audit });
+  Object.assign(adj, require('./adjustments').createAdjustments(db, { audit, parseOrderEdit, adminUpdateOrder, adminDeleteOrder, invalidateStats }));
 
   return {
     ...hr,
+    returnOrder: adj.returnOrder, discountOrder: adj.discountOrder, previewAdjustment: adj.previewAdjustment,
+    createApproval: adj.createApproval, listApprovals: adj.listApprovals, approvalCounts: adj.approvalCounts,
+    approveApproval: adj.approveApproval, rejectApproval: adj.rejectApproval, cancelApproval: adj.cancelApproval,
     audit, getSettings, updateSettings, getCatalog, createService, updateService, createZone, updateZone,
     listCustomers, getCustomer, findCustomerExact, createCustomer, updateCustomer,
-    listOrders, orderCounts, getOrder, createOrder, applyPricing, advanceOrder, collectPayment, getStats, invalidateStats,
+    listOrders, orderCounts, getOrder, createOrder, applyPricing, advanceOrder, createRedo, completeRedo, collectPayment, getStats, invalidateStats,
     createWebRequest, listWebRequests, setWebRequestStatus, convertWebRequest,
     selfLookup, selfRequestOtp, selfVerify, selfUpdate, listActiveOtps, markOtpDelivered,
     listCustomerPayments, adminUpdateOrder, adminDeleteOrder, adminDeletePayment, adminUpdateCustomer, adminDeleteCustomer,

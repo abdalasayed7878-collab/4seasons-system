@@ -31,11 +31,12 @@ const ROLE_LABEL = { manager: 'مدير', cashier: 'كاشير', accountant: 'م
 const UNIT_LABEL = { piece: 'قطعة', meter: 'متر', m2: 'متر مربع', service: 'خدمة' };
 const PRICING_LABEL = { fixed: 'ثابت', range: 'متغيّر', quote: 'بعد المعاينة' };
 const STATUS_LABEL = { pending_pricing: 'بانتظار القياس', in_progress: 'تحت التنفيذ', ready: 'جاهز للتسليم', delivered: 'تم التسليم', cancelled: 'ملغي' };
-const statusClass = s => ({ pending_pricing: 'pending', in_progress: 'progress', ready: 'ready' }[s] || 'done');
-const statusText = o => o.status === 'pending_pricing' && o.pending === 'price' ? 'بانتظار التسعير' : STATUS_LABEL[o.status] || o.status;
+const statusClass = s => ({ pending_pricing: 'pending', in_progress: 'progress', ready: 'ready', returned: 'returned', redo: 'redo' }[s] || 'done');
+const RETURN_LABEL = { partial: 'مرتجع جزئي', full: 'مرتجع كلي' };
+const statusText = o => o.redoOpen > 0 ? `إعادة · ${num(o.redoOpen)} قطعة` : o.returnStatus ? RETURN_LABEL[o.returnStatus] : o.status === 'pending_pricing' && o.pending === 'price' ? 'بانتظار التسعير' : STATUS_LABEL[o.status] || o.status;
 const REQ_LABEL = { new: 'جديد', contacted: 'تم التواصل', converted: 'تم التحويل', cancelled: 'ملغي' };
-const VIEW_PERM = { dashboard: 'stats:read', pos: 'orders:create', customers: 'customers:read', orders: 'orders:read', requests: 'requests:read', messages: 'self', hr: 'hr:manage', settings: 'settings:write' };
-const TITLES = { dashboard: 'أهلاً بك في 4Seasons', pos: 'الكاشير والطلبات', customers: 'العملاء', orders: 'متابعة الطلبات', requests: 'طلبات الموقع', messages: 'الرسائل الداخلية', hr: 'الموظفون والمرتبات', settings: 'إعدادات النظام' };
+const VIEW_PERM = { dashboard: 'stats:read', pos: 'orders:create', customers: 'customers:read', orders: 'orders:read', requests: 'requests:read', approvals: 'approvals:request', messages: 'self', hr: 'hr:manage', settings: 'settings:write' };
+const TITLES = { dashboard: 'أهلاً بك في 4Seasons', pos: 'الكاشير والطلبات', customers: 'العملاء', orders: 'متابعة الطلبات', requests: 'طلبات الموقع', approvals: 'طلبات الإذن من المدير', messages: 'الرسائل الداخلية', hr: 'الموظفون والمرتبات', settings: 'إعدادات النظام' };
 
 /* ---------- الحالة ---------- */
 let me = null;                       // { user, permissions }
@@ -48,6 +49,7 @@ const reqState = { status: '', page: 1 };
 let currentView = '';
 
 const can = perm => !!me && (perm === 'self' || me.permissions.includes('*') || me.permissions.includes(perm));
+const isManager = () => can('admin:edit'); // المدير فقط ينفّذ مباشرة، وغيره بيبعت طلب إذن
 
 /* ---------- الاتصال بالخادم ---------- */
 class ApiError extends Error {
@@ -277,6 +279,7 @@ function show(view) {
   if (view === 'customers') { $('#customer-filter').value = custState.q; $('#debtors-only').checked = custState.debtors; loadCustomers(); }
   if (view === 'orders') { $('#order-search').value = ordState.q; loadOrders(); }
   if (view === 'requests') { loadRequests(); loadOtps(); }
+  if (view === 'approvals') loadApprovals();
   if (view === 'messages') loadMessages();
   if (view === 'settings') loadSettings();
   if (view === 'hr') loadHr();
@@ -286,8 +289,8 @@ function show(view) {
 
 function startPolling() {
   stopPolling();
-  refreshBadge(); refreshMsgBadge();
-  pollTimer = setInterval(() => { if (!document.hidden) { refreshBadge(); refreshMsgBadge(); } }, 20000);
+  refreshBadge(); refreshMsgBadge(); refreshApprovalsBadge();
+  pollTimer = setInterval(() => { if (!document.hidden) { refreshBadge(); refreshMsgBadge(); refreshApprovalsBadge(); } }, 20000);
 }
 function stopPolling() { clearInterval(pollTimer); pollTimer = null; }
 
@@ -342,6 +345,8 @@ async function loadDashboard() {
   alertRows = [];
   if (s.pendingOtps && can('requests:read')) alertRows.push({ tone: 'amber', ico: 'package', title: `${num(s.pendingOtps)} كود تحقق`, text: 'عملاء سابقون بانتظار الكود على واتساب', view: 'requests' });
   if (s.newRequests && can('requests:read')) alertRows.push({ tone: 'amber', ico: 'package', title: `${num(s.newRequests)} طلب`, text: 'جديد من الموقع بانتظار التواصل', view: 'requests', apply: () => { reqState.status = 'new'; reqState.page = 1; } });
+  if (s.pendingApprovals && isManager()) alertRows.push({ tone: 'amber', ico: 'shield', title: `${num(s.pendingApprovals)} طلب إذن`, text: 'بانتظار موافقتك (تعديل / حذف / مرتجع / خصم)', view: 'approvals', apply: () => { apprState.status = 'pending'; apprState.page = 1; } });
+  if (s.redoOrders) alertRows.push({ tone: 'amber', ico: 'redo', title: `${num(s.redoOrders)} طلب`, text: 'فيها قطع محتاجة إعادة', view: 'orders', apply: () => { ordState.status = 'redo'; ordState.q = ''; ordState.page = 1; } });
   if (s.ready) alertRows.push({ tone: 'green', ico: 'truck', title: `${num(s.ready)} طلب`, text: 'جاهزة للتسليم', view: 'orders', apply: () => { ordState.status = 'ready'; ordState.q = ''; ordState.page = 1; } });
   if (s.pendingPricing) alertRows.push({ tone: 'amber', ico: 'ruler', title: `${num(s.pendingPricing)} طلب`, text: 'تحتاج قياسًا أو تسعيرًا', view: 'orders', apply: () => { ordState.status = 'pending_pricing'; ordState.q = ''; ordState.page = 1; } });
   if (s.late) alertRows.push({ tone: 'red', ico: 'clock', title: `${num(s.late)} طلب`, text: 'متأخرة عن موعد التسليم', view: 'orders', apply: () => { ordState.status = 'late'; ordState.q = ''; ordState.page = 1; } });
@@ -661,10 +666,13 @@ function receiptHtml(o) {
     <div class="r-sum">
       <p><span>إجمالي الخدمات</span><b>${money(o.subtotal)}</b></p>
       ${o.deliveryFee ? `<p><span>التوصيل</span><b>${money(o.deliveryFee)}</b></p>` : ''}
+      ${o.discount > 0 ? `<p><span>خصم</span><b>- ${money(o.discount)}</b></p>` : ''}
       <p class="grand"><span>الإجمالي</span><b>${money(o.total)}</b></p>
       <p><span>المدفوع</span><b>${money(o.paid)}</b></p>
       <p><span>المتبقي</span><b>${money(o.remaining)}</b></p>
     </div>
+    ${o.returnStatus ? `<p class="r-note"><b>${esc(RETURN_LABEL[o.returnStatus])}</b> — إجمالي المرتجع ${money(o.returned)}</p>` : ''}
+    ${(o.adjustments || []).map(a => `<p class="r-note">${a.kind === 'return' ? 'مرتجع' : 'خصم'}${a.label ? ' (' + esc(a.label) + ')' : ''}: ${money(a.value)}${a.items?.length ? ' — ' + a.items.map(i => `${num(i.qty)} × ${esc(i.name)}`).join('، ') : ''}${a.refund > 0 ? ` · رُدّ للعميل ${money(a.refund)}` : ''}</p>`).join('')}
     ${pending ? '<p class="r-note">* يُحسب سعر السجاد / المعاينة لاحقًا وتُضاف قيمته إلى الإجمالي.</p>' : ''}
     ${o.note ? `<p class="r-note">ملاحظات: ${esc(o.note)}</p>` : ''}
     <div class="r-barcode">${barcodeSvg(o.code, { height: 46, module: 2 })}</div>
@@ -755,15 +763,21 @@ async function submitPayment(e) {
 }
 
 /* ---------- الطلبات ---------- */
-const TABS = [['', 'الكل', 'all'], ['pending_pricing', 'بانتظار القياس', 'pending_pricing'], ['in_progress', 'تحت التنفيذ', 'in_progress'], ['ready', 'جاهز للتسليم', 'ready'], ['delivered', 'تم التسليم', 'delivered'], ['late', 'متأخرة', 'late']];
+const TABS = [['', 'الكل', 'all'], ['pending_pricing', 'بانتظار القياس', 'pending_pricing'], ['in_progress', 'تحت التنفيذ', 'in_progress'], ['ready', 'جاهز للتسليم', 'ready'], ['redo', 'إعادة', 'redo'], ['delivered', 'تم التسليم', 'delivered'], ['returned', 'مرتجع', 'returned'], ['late', 'متأخرة', 'late']];
 
 function actionButton(o) {
   if (!can('orders:update')) return '';
   const id = o.id;
+  if (o.redoOpen > 0 && (o.status === 'in_progress' || o.status === 'ready')) return `<button type="button" class="action go" data-redo="${id}">${icon('redo')}إتمام الإعادة</button>`;
   if (o.status === 'pending_pricing') return `<button type="button" class="action go" data-next="${id}">${icon('ruler')}${o.pending === 'price' ? 'إدخال السعر' : 'إدخال القياس'}</button>`;
   if (o.status === 'in_progress') return `<button type="button" class="action go" data-next="${id}">${icon('check')}جاهز للتسليم</button>`;
   if (o.status === 'ready') return `<button type="button" class="action ok" data-next="${id}">${icon('truck')}تأكيد التسليم</button>`;
   return '';
+}
+
+function redoButton(o) {
+  if (!can('orders:update') || o.redoOpen > 0 || (o.status !== 'in_progress' && o.status !== 'ready')) return '';
+  return `<button type="button" class="action" data-redo="${o.id}" title="قطعة مش كويسة وعايزة تتعمل تاني">${icon('redo')}إعادة</button>`;
 }
 
 let ordSeq = 0, ordRows = new Map();
@@ -783,9 +797,9 @@ async function loadOrders() {
       <td data-label="العميل">${esc(o.customer)}</td>
       <td class="items" data-label="القطع" title="${esc(o.items)}">${esc(o.items)}</td>
       <td data-label="موعد التسليم">${esc(fmtDate(o.delivery))}${o.late ? '<span class="late-badge">متأخر</span>' : ''}</td>
-      <td data-label="الحالة"><span class="status ${statusClass(o.status)}">${esc(statusText(o))}</span></td>
-      <td data-label="الإجمالي">${esc(totalText(o))}${o.remaining > 0 && o.status !== 'pending_pricing' ? `<span class="sub due">متبقي ${money(o.remaining)}</span>` : ''}</td>
-      <td class="actions">${actionButton(o)}${can('admin:edit') ? `<button type="button" class="action" data-oadmin="${o.id}">تحكم</button>` : ''}<button type="button" class="action" data-invoice="${o.id}" title="عرض الفاتورة" aria-label="عرض فاتورة ${esc(o.code)}">${icon('receipt')}</button></td>
+      <td data-label="الحالة"><span class="status ${statusClass(o.redoOpen > 0 ? 'redo' : o.returnStatus ? 'returned' : o.status)}">${esc(statusText(o))}</span></td>
+      <td data-label="الإجمالي">${esc(totalText(o))}${o.discount > 0 ? `<span class="sub">بعد خصم ${money(o.discount)}</span>` : ''}${o.remaining > 0 && o.status !== 'pending_pricing' ? `<span class="sub due">متبقي ${money(o.remaining)}</span>` : ''}</td>
+      <td class="actions">${actionButton(o)}${redoButton(o)}${isManager() ? `<button type="button" class="action" data-oadmin="${o.id}">تحكم</button>` : can('approvals:request') ? `<button type="button" class="action" data-oadmin="${o.id}" title="طلب إذن من المدير">طلب إذن</button>` : ''}<button type="button" class="action" data-invoice="${o.id}" title="عرض الفاتورة" aria-label="عرض فاتورة ${esc(o.code)}">${icon('receipt')}</button></td>
     </tr>`).join('') : '<tr><td colspan="7" class="empty-row">لا توجد طلبات مطابقة</td></tr>';
   renderPager($('#orders-pager'), r);
 }
@@ -1032,17 +1046,51 @@ async function openOrderAdmin(id) {
   const o = await guard(() => api('GET', '/orders/' + id));
   if (!o) return;
   oaOrder = o;
-  $('#oa-title').textContent = 'تحكم في الطلب ' + o.code;
-  $('#oa-sub').textContent = `العميل: ${o.customer} — أي تعديل هنا بيتسجل في سجل العمليات.`;
+  const mgr = isManager();
+  $('#oa-title').textContent = (mgr ? 'تحكم في الطلب ' : 'طلب إذن من المدير — الطلب ') + o.code;
+  $('#oa-sub').textContent = mgr ? `العميل: ${o.customer} — أي تعديل هنا بيتسجل في سجل العمليات.`
+    : `العميل: ${o.customer} — التعديل أو الحذف مش بيتنفّذ غير بعد موافقة المدير.`;
   $('#oa-status').innerHTML = Object.entries(STATUS_LABEL).map(([k, v]) => `<option value="${k}"${o.status === k ? ' selected' : ''}>${v}</option>`).join('');
   $('#oa-total').value = o.total; $('#oa-paid').value = o.paid;
   $('#oa-created').value = o.createdDate || o.created_date || ''; $('#oa-delivery').value = o.delivery || '';
+  $('#oa-created').closest('label').hidden = !mgr;
   $('#oa-note').value = o.note || ''; $('#oa-error').textContent = '';
+  $('#oa-reason-wrap').hidden = mgr; $('#oa-reason').value = '';
+  $('#oa-submit').textContent = mgr ? 'حفظ التعديلات' : 'إرسال طلب التعديل للمدير';
+  $('#oa-delete').textContent = mgr ? 'حذف الطلب' : 'طلب حذف الطلب';
+  const canReturn = o.status === 'delivered' && o.returnStatus !== 'full';
+  const canDiscount = o.status !== 'cancelled' && o.status !== 'pending_pricing' && o.returnStatus !== 'full';
+  $('#oa-return').hidden = !canReturn; $('#oa-return').textContent = mgr ? 'مرتجع' : 'طلب مرتجع';
+  $('#oa-discount').hidden = !canDiscount; $('#oa-discount').textContent = mgr ? 'خصم / عرض' : 'طلب خصم / عرض';
+  $('.oa-extra').hidden = !canReturn && !canDiscount;
   $('#oadmin-dialog').showModal();
+}
+// الموظف العادي: بيبعت طلب إذن بدل التنفيذ المباشر
+async function sendApproval(body) {
+  const r = await api('POST', '/approvals', body);
+  refreshApprovalsBadge();
+  return r;
 }
 async function submitOrderAdmin(e) {
   e.preventDefault();
   $('#oa-error').textContent = '';
+  if (!isManager()) {
+    const o = oaOrder, cents = v => Math.round((parseFloat(v) || 0) * 100);
+    const payload = {};
+    if ($('#oa-status').value !== o.status) payload.status = $('#oa-status').value;
+    if (cents($('#oa-total').value) !== cents(o.total)) payload.total = $('#oa-total').value;
+    if (cents($('#oa-paid').value) !== cents(o.paid)) payload.paid = $('#oa-paid').value;
+    if (($('#oa-delivery').value || '') !== (o.delivery || '')) payload.deliveryDate = $('#oa-delivery').value || null;
+    if ($('#oa-note').value.trim() !== (o.note || '').trim()) payload.note = $('#oa-note').value.trim();
+    if (!Object.keys(payload).length) { $('#oa-error').textContent = 'غيّر حاجة واحدة على الأقل قبل الإرسال.'; return; }
+    const reason = $('#oa-reason').value.trim();
+    if (reason.length < 3) { $('#oa-error').textContent = 'اكتب سبب التعديل.'; return; }
+    try {
+      await sendApproval({ kind: 'order_edit', orderId: o.id, reason, payload });
+      $('#oadmin-dialog').close(); toast('تم إرسال طلب التعديل للمدير.');
+    } catch (err) { $('#oa-error').textContent = err.message || 'تعذر الإرسال.'; }
+    return;
+  }
   const body = { status: $('#oa-status').value, total: $('#oa-total').value, paid: $('#oa-paid').value,
     deliveryDate: $('#oa-delivery').value || null, note: $('#oa-note').value };
   if ($('#oa-created').value) body.createdDate = $('#oa-created').value;
@@ -1052,9 +1100,207 @@ async function submitOrderAdmin(e) {
   } catch (err) { $('#oa-error').textContent = err.message || 'تعذر الحفظ.'; }
 }
 async function deleteOrderAdmin() {
+  if (!isManager()) {
+    const reason = $('#oa-reason').value.trim();
+    if (reason.length < 3) { $('#oa-error').textContent = 'اكتب سبب طلب الحذف في خانة السبب.'; return; }
+    if (!await confirmBox(`إرسال طلب حذف الطلب ${oaOrder.code} للمدير؟`, { ok: 'إرسال الطلب', title: 'طلب حذف' })) return;
+    try { await sendApproval({ kind: 'order_delete', orderId: oaOrder.id, reason }); $('#oadmin-dialog').close(); toast('تم إرسال طلب الحذف للمدير.'); }
+    catch (err) { $('#oa-error').textContent = err.message || 'تعذر الإرسال.'; }
+    return;
+  }
   if (!await confirmBox(`حذف الطلب ${oaOrder.code} نهائيًا مع مدفوعاته؟ لا يمكن التراجع.`, { ok: 'نعم، احذف', title: 'حذف طلب', danger: true })) return;
   const r = await guard(() => api('DELETE', '/admin/orders/' + oaOrder.id));
   if (r) { $('#oadmin-dialog').close(); toast('تم حذف الطلب.'); refreshAfterAdmin(); }
+}
+
+/* ---------- مرتجع وخصم (المدير ينفّذ، وغيره بيبعت طلب إذن) ---------- */
+let adjKind = null;
+function openAdj(kind) {
+  const o = oaOrder, mgr = isManager();
+  adjKind = kind;
+  $('#oadmin-dialog').close();
+  const isRet = kind === 'order_return';
+  $('#adj-title').textContent = `${isRet ? 'مرتجع' : 'خصم / عرض'}${mgr ? '' : ' — طلب إذن'} · ${o.code}`;
+  $('#adj-sub').textContent = mgr ? 'العملية بتتنفّذ فورًا وبتتسجل في سجل العمليات.' : 'هيتبعت للمدير، ومش هيتنفّذ غير بعد موافقته.';
+  $('#adj-return').hidden = !isRet; $('#adj-discount').hidden = isRet;
+  if (isRet) {
+    const rows = o.lines.filter(l => l.remainingQty > 0).map(l => `
+      <div class="adj-line">
+        <label class="check-row"><input type="checkbox" data-adjline="${l.id}" /> <span><b>${esc(l.name)}</b><small class="muted"> المتاح ${num(l.remainingQty)} من ${num(l.qty)}${l.total != null ? ' · ' + money(l.total) : ''}</small></span></label>
+        <input type="number" data-adjqty="${l.id}" min="${l.unit === 'meter' ? 0.5 : 1}" max="${l.remainingQty}" step="${l.unit === 'meter' ? 0.5 : 1}" value="${l.remainingQty}" disabled aria-label="الكمية المرتجعة من ${esc(l.name)}" />
+      </div>`).join('');
+    $('#adj-lines').innerHTML = rows || '<p class="muted">كل القطع مرتجعة بالفعل.</p>';
+    $('#adj-fee-row').hidden = !(o.deliveryFee > 0); $('#adj-fee').checked = false;
+  } else {
+    $('#adj-type').value = 'percent'; $('#adj-value').value = ''; $('#adj-label').value = ''; syncAdjType();
+  }
+  $('#adj-method').value = 'cash'; $('#adj-method-row').hidden = true; $('#adj-reason').value = '';
+  $('#adj-preview').textContent = ''; $('#adj-preview').className = 'adj-preview'; $('#adj-error').textContent = '';
+  $('#adj-submit').textContent = mgr ? (isRet ? 'تنفيذ المرتجع' : 'تطبيق الخصم') : 'إرسال للمدير';
+  $('#adj-dialog').showModal();
+}
+function syncAdjType() {
+  const pct = $('#adj-type').value === 'percent';
+  $('#adj-value-label').textContent = pct ? 'النسبة (٪)' : 'المبلغ (ج.م)';
+  $('#adj-value').max = pct ? 100 : ''; $('#adj-value').step = pct ? 1 : 0.5;
+}
+function adjBody() {
+  const body = { refundMethod: $('#adj-method').value, reason: $('#adj-reason').value.trim() };
+  if (adjKind === 'order_return') {
+    body.lines = $$('#adj-lines [data-adjline]:checked').map(c => ({ lineId: +c.dataset.adjline, qty: +$(`#adj-lines [data-adjqty="${c.dataset.adjline}"]`).value }));
+    body.refundDeliveryFee = $('#adj-fee').checked && !$('#adj-fee-row').hidden;
+  } else {
+    body.type = $('#adj-type').value; body.value = $('#adj-value').value; body.label = $('#adj-label').value.trim();
+  }
+  return body;
+}
+let adjSeq = 0;
+const adjPreview = debounce(async () => {
+  const seq = ++adjSeq, box = $('#adj-preview'), body = adjBody();
+  if (!$('#adj-dialog').open) return;
+  if (adjKind === 'order_return' && !body.lines.length) { box.className = 'adj-preview'; box.textContent = 'اختر القطع المرتجعة لعرض المبلغ.'; $('#adj-method-row').hidden = true; return; }
+  if (adjKind === 'order_discount' && !body.value) { box.className = 'adj-preview'; box.textContent = 'أدخل قيمة الخصم لعرض الإجمالي بعده.'; $('#adj-method-row').hidden = true; return; }
+  try {
+    const p = await api('POST', `/orders/${oaOrder.id}/preview`, { kind: adjKind, ...body });
+    if (seq !== adjSeq) return;
+    box.className = 'adj-preview ok';
+    box.textContent = p.summary;
+    $('#adj-method-row').hidden = !(p.refund > 0);
+  } catch (err) {
+    if (seq !== adjSeq) return;
+    box.className = 'adj-preview err'; box.textContent = err.message; $('#adj-method-row').hidden = true;
+  }
+}, 250);
+async function submitAdj(e) {
+  e.preventDefault();
+  $('#adj-error').textContent = '';
+  const body = adjBody();
+  if (body.reason.length < 3) { $('#adj-error').textContent = 'اكتب السبب.'; return; }
+  const o = oaOrder, isRet = adjKind === 'order_return';
+  const btn = $('#adj-submit'); btn.disabled = true;
+  try {
+    if (isManager()) {
+      await api('POST', `/admin/orders/${o.id}/${isRet ? 'return' : 'discount'}`, body);
+      $('#adj-dialog').close(); toast(isRet ? 'تم تسجيل المرتجع.' : 'تم تطبيق الخصم.'); refreshAfterAdmin();
+    } else {
+      const { reason, ...payload } = body;
+      await sendApproval({ kind: adjKind, orderId: o.id, reason, payload });
+      $('#adj-dialog').close(); toast('تم إرسال الطلب للمدير.');
+    }
+  } catch (err) { $('#adj-error').textContent = err.message || 'تعذر التنفيذ.'; }
+  finally { btn.disabled = false; }
+}
+
+/* ---------- الإعادة ---------- */
+let redoOrder = null;
+async function openRedo(id) {
+  const o = await guard(() => api('GET', '/orders/' + id));
+  if (!o) return;
+  redoOrder = o;
+  $('#rdo-title').textContent = `إعادة قطع — ${o.code}`;
+  const open = o.redos.filter(r => r.status === 'open');
+  $('#rdo-open-wrap').hidden = !open.length;
+  $('#rdo-open').innerHTML = open.map(r => `<li><span><b>${num(r.qty)} × ${esc(r.name)}</b><small class="muted"> ${esc(r.reason)}</small></span>
+    <button type="button" class="action ok" data-redodone="${r.id}">${icon('check')}تمت الإعادة</button></li>`).join('');
+  const openByLine = new Map();
+  open.forEach(r => openByLine.set(r.lineId, (openByLine.get(r.lineId) || 0) + r.qty));
+  const rows = o.lines.filter(l => l.kind === 'service').map(l => ({ l, room: l.qty - (openByLine.get(l.id) || 0) })).filter(x => x.room > 0).map(({ l, room }) => `
+    <div class="adj-line">
+      <label class="check-row"><input type="checkbox" data-rdoline="${l.id}" /> <span><b>${esc(l.name)}</b><small class="muted"> ${num(l.qty)} في الطلب</small></span></label>
+      <input type="number" data-rdoqty="${l.id}" min="${l.unit === 'meter' ? 0.5 : 1}" max="${room}" step="${l.unit === 'meter' ? 0.5 : 1}" value="${room}" disabled aria-label="كمية الإعادة من ${esc(l.name)}" />
+    </div>`).join('');
+  $('#rdo-lines').innerHTML = rows || '<p class="muted">كل القطع عليها إعادة مفتوحة بالفعل.</p>';
+  $('#rdo-submit').disabled = !rows;
+  $('#rdo-reason').value = ''; $('#rdo-error').textContent = '';
+  if (!$('#redo-dialog').open) $('#redo-dialog').showModal();
+}
+async function submitRedo(e) {
+  e.preventDefault();
+  $('#rdo-error').textContent = '';
+  const lines = $$('#rdo-lines [data-rdoline]:checked').map(c => ({ lineId: +c.dataset.rdoline, qty: +$(`#rdo-lines [data-rdoqty="${c.dataset.rdoline}"]`).value }));
+  if (!lines.length) { $('#rdo-error').textContent = 'اختر القطع اللي محتاجة إعادة.'; return; }
+  const reason = $('#rdo-reason').value.trim();
+  if (reason.length < 3) { $('#rdo-error').textContent = 'اكتب سبب الإعادة.'; return; }
+  const btn = $('#rdo-submit'); btn.disabled = true;
+  try {
+    await api('POST', `/orders/${redoOrder.id}/redo`, { lines, reason });
+    toast('تم تسجيل الإعادة. الطلب رجع «تحت التنفيذ» لحد ما تخلص.');
+    await openRedo(redoOrder.id); loadOrders();
+  } catch (err) { $('#rdo-error').textContent = err.message || 'تعذر التسجيل.'; btn.disabled = false; }
+}
+async function doneRedo(id) {
+  const r = await guard(() => api('POST', `/redos/${id}/done`));
+  if (!r) return;
+  toast('تم تسجيل إتمام الإعادة.');
+  await openRedo(redoOrder.id); loadOrders();
+}
+
+/* ---------- طلبات الإذن (الموافقات) ---------- */
+const apprState = { status: 'pending', page: 1 };
+const APPR_STATUS = { pending: 'بانتظار المدير', approved: 'تمت الموافقة', rejected: 'مرفوض', cancelled: 'ملغي' };
+const APPR_CLASS = { pending: 'pending', approved: 'ready', rejected: 'rejected', cancelled: 'done' };
+let apprRows = new Map(), apprSeq = 0, decideCtx = null;
+
+async function refreshApprovalsBadge() {
+  if (!me || !can('approvals:request')) return;
+  try {
+    const r = await api('GET', '/approvals/count');
+    const b = $('#approvals-badge'); b.hidden = !r.pending; b.textContent = num(r.pending);
+  } catch { /* ignore */ }
+}
+async function loadApprovals() {
+  const seq = ++apprSeq, mgr = isManager();
+  $('#nav-approvals-label').textContent = mgr ? 'الموافقات' : 'طلبات الإذن';
+  $('#approvals-heading').textContent = mgr ? 'طلبات الإذن من الموظفين' : 'طلبات الإذن اللي بعتّها للمدير';
+  const qs = new URLSearchParams({ page: apprState.page, pageSize: 25 });
+  if (apprState.status) qs.set('status', apprState.status);
+  const r = await guard(() => api('GET', '/approvals?' + qs));
+  if (!r || seq !== apprSeq) return;
+  apprRows = new Map(r.items.map(a => [a.id, a]));
+  $('#approval-tabs').innerHTML = [['pending', 'بانتظار المدير'], ['', 'الكل'], ['approved', 'تمت الموافقة'], ['rejected', 'مرفوضة']].map(([v, l]) =>
+    `<button type="button" class="tab${apprState.status === v ? ' active' : ''}" data-afilter="${v}">${l}</button>`).join('');
+  $('#approvals-table').innerHTML = r.items.length ? r.items.map(a => {
+    const acts = a.status !== 'pending' ? '' : (mgr
+      ? `<button type="button" class="action ok" data-aapprove="${a.id}">${icon('check')}موافقة</button><button type="button" class="action" data-areject="${a.id}">رفض</button>`
+      : (a.requestedBy.id === me.user.id ? `<button type="button" class="action" data-acancel="${a.id}">إلغاء الطلب</button>` : ''));
+    return `<tr>
+      <td data-label="الطلب"><b>${esc(a.orderCode)}</b><span class="sub">${esc(a.customer || '')}</span></td>
+      <td data-label="النوع">${esc(a.kindLabel)}</td>
+      <td class="items" data-label="التفاصيل" title="${esc(a.summary)}">${esc(a.summary)}</td>
+      <td class="items" data-label="السبب" title="${esc(a.reason)}">${esc(a.reason)}</td>
+      <td data-label="بواسطة">${esc(a.requestedBy.name)}<span class="sub">${esc(fmtDateTime(a.requestedAt))}</span></td>
+      <td data-label="الحالة"><span class="status ${APPR_CLASS[a.status]}">${esc(APPR_STATUS[a.status])}</span>${a.decidedBy && a.status !== 'cancelled' ? `<span class="sub">${esc(a.decidedBy.name)}${a.decisionNote ? ' — ' + esc(a.decisionNote) : ''}</span>` : ''}</td>
+      <td class="actions">${acts}</td>
+    </tr>`;
+  }).join('') : '<tr><td colspan="7" class="empty-row">لا توجد طلبات</td></tr>';
+  renderPager($('#approvals-pager'), r);
+  const b = $('#approvals-badge'), pend = apprState.status === 'pending' ? r.total : null;
+  if (pend != null) { b.hidden = !pend; b.textContent = num(pend); }
+}
+function openDecide(id, action) {
+  const a = apprRows.get(id);
+  if (!a) return;
+  decideCtx = { id, action };
+  const ok = action === 'approve';
+  $('#dc-title').textContent = ok ? 'الموافقة على الطلب' : 'رفض الطلب';
+  $('#dc-msg').textContent = `${a.kindLabel} — ${a.orderCode}: ${a.summary}`;
+  $('#dc-ok').textContent = ok ? 'موافقة وتنفيذ' : 'رفض الطلب';
+  $('#dc-ok').className = ok ? 'primary' : 'danger';
+  $('#dc-note').value = ''; $('#dc-error').textContent = '';
+  $('#decide-dialog').showModal();
+}
+async function submitDecide(e) {
+  e.preventDefault();
+  const { id, action } = decideCtx;
+  $('#dc-error').textContent = '';
+  const btn = $('#dc-ok'); btn.disabled = true;
+  try {
+    await api('POST', `/approvals/${id}/${action}`, { note: $('#dc-note').value.trim() });
+    $('#decide-dialog').close();
+    toast(action === 'approve' ? 'تمت الموافقة وتم التنفيذ.' : 'تم رفض الطلب.');
+    loadApprovals();
+  } catch (err) { $('#dc-error').textContent = err.message || 'تعذر تنفيذ الإجراء.'; }
+  finally { btn.disabled = false; }
 }
 
 async function openCustAdmin(id) {
@@ -1098,6 +1344,7 @@ function refreshAfterAdmin() {
   if (currentView === 'orders') loadOrders();
   if (currentView === 'customers') loadCustomers();
   if (currentView === 'dashboard') loadDashboard();
+  if (currentView === 'approvals') loadApprovals();
 }
 
 /* ---------- الإعدادات ---------- */
@@ -1486,8 +1733,9 @@ async function init() {
   $('#order-search').addEventListener('input', debounce(() => { ordState.q = $('#order-search').value.trim(); ordState.page = 1; loadOrders(); }, 300));
   $('#status-tabs').addEventListener('click', e => { const b = e.target.closest('[data-filter]'); if (b) { ordState.status = b.dataset.filter; ordState.page = 1; loadOrders(); } });
   $('#orders-table').addEventListener('click', async e => {
-    const n = e.target.closest('[data-next]'), v = e.target.closest('[data-invoice]'), ad = e.target.closest('[data-oadmin]');
+    const n = e.target.closest('[data-next]'), v = e.target.closest('[data-invoice]'), ad = e.target.closest('[data-oadmin]'), rd = e.target.closest('[data-redo]');
     if (ad) return openOrderAdmin(+ad.dataset.oadmin);
+    if (rd) return openRedo(+rd.dataset.redo);
     if (n) advanceOrder(+n.dataset.next);
     if (v) { const o = await guard(() => api('GET', '/orders/' + v.dataset.invoice)); if (o) openInvoice(o); }
   });
@@ -1512,6 +1760,31 @@ async function init() {
   });
   $('#oadmin-form').addEventListener('submit', submitOrderAdmin);
   $('#oa-delete').addEventListener('click', deleteOrderAdmin);
+  $('#oa-return').addEventListener('click', () => openAdj('order_return'));
+  $('#oa-discount').addEventListener('click', () => openAdj('order_discount'));
+  $('#adj-form').addEventListener('submit', submitAdj);
+  $('#adj-form').addEventListener('input', e => {
+    if (e.target.matches('[data-adjline]')) { const q = $(`#adj-lines [data-adjqty="${e.target.dataset.adjline}"]`); if (q) q.disabled = !e.target.checked; }
+    if (e.target.id === 'adj-type') syncAdjType();
+    if (e.target.id !== 'adj-reason') adjPreview();
+  });
+  $('#adj-form').addEventListener('change', e => { if (e.target.id !== 'adj-reason') adjPreview(); });
+  $('#decide-form').addEventListener('submit', submitDecide);
+  $('#redo-form').addEventListener('submit', submitRedo);
+  $('#redo-form').addEventListener('input', e => { if (e.target.matches('[data-rdoline]')) { const q = $(`#rdo-lines [data-rdoqty="${e.target.dataset.rdoline}"]`); if (q) q.disabled = !e.target.checked; } });
+  $('#rdo-open').addEventListener('click', e => { const b = e.target.closest('[data-redodone]'); if (b) doneRedo(+b.dataset.redodone); });
+  $('#refresh-approvals').addEventListener('click', loadApprovals);
+  $('#approval-tabs').addEventListener('click', e => { const b = e.target.closest('[data-afilter]'); if (b) { apprState.status = b.dataset.afilter; apprState.page = 1; loadApprovals(); } });
+  $('#approvals-pager').addEventListener('click', e => { const b = e.target.closest('[data-page]'); if (b && !b.disabled) { apprState.page = +b.dataset.page; loadApprovals(); } });
+  $('#approvals-table').addEventListener('click', async e => {
+    const ap = e.target.closest('[data-aapprove]'), rj = e.target.closest('[data-areject]'), cn = e.target.closest('[data-acancel]');
+    if (ap) openDecide(+ap.dataset.aapprove, 'approve');
+    if (rj) openDecide(+rj.dataset.areject, 'reject');
+    if (cn && await confirmBox('إلغاء طلب الإذن ده؟', { ok: 'إلغاء الطلب', title: 'إلغاء طلب' })) {
+      const r = await guard(() => api('POST', `/approvals/${cn.dataset.acancel}/cancel`));
+      if (r) { toast('تم إلغاء الطلب.'); loadApprovals(); refreshApprovalsBadge(); }
+    }
+  });
   $('#cadmin-form').addEventListener('submit', submitCustAdmin);
   $('#ca-delete').addEventListener('click', deleteCustAdmin);
   $('#ca-payments').addEventListener('click', async e => {
